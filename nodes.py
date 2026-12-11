@@ -6,8 +6,10 @@ its own load, and the sampler talks to it through transformer_options."""
 import contextlib
 import logging
 import re
+import time
 from types import SimpleNamespace
 
+import psutil
 import torch
 
 import comfy.k_diffusion.sampling
@@ -136,9 +138,15 @@ def _cache_bytes(diffusion_model, plan, text_len, ref_rows, motion):
     return rows * attn.heads * attn.head_dim * 2 * len(diffusion_model.blocks)  # int8 K and V
 
 
+def _clock():
+    """Seconds since ComfyUI started: hosted runners time a job from there."""
+    return time.time() - psutil.Process().create_time()
+
+
 def sample_realita_streaming(model, x, sigmas, extra_args=None, callback=None, disable=None, motion=(), cache_device="auto"):
     """Block-causal chunk sampler: every chunk runs all sigmas as x0 plus fresh noise, then a clean
     pass commits it to the KV cache. The model computes only the current chunk of the full latent."""
+    logging.info("Realita sampling starts at %.0f s", _clock())
     noise_sampler = comfy.k_diffusion.sampling.default_noise_sampler(x, seed=extra_args.get("seed", None))
     guider = model.inner_model
     model_sampling = guider.model_patcher.get_model_object("model_sampling")
@@ -200,7 +208,7 @@ def sample_realita_streaming(model, x, sigmas, extra_args=None, callback=None, d
             if c + 1 < len(chunks):
                 stream.commit = True
                 model(x, 0 * s_in, **extra_args)
-            logging.info("Realita chunk %d/%d done", c + 1, len(chunks))
+            logging.info("Realita chunk %d/%d done at %.0f s", c + 1, len(chunks), _clock())
     finally:
         transformer_options.pop("realita_stream", None)
         stream.cache = None
@@ -224,6 +232,7 @@ class RealitaStreamingSampler:
         leading, actions = split_prompt(motion_prompts)
         if leading:
             actions.insert(0, (leading, DEFAULT_ACTION_FRAMES))
+        logging.info("Realita encoding %d motion prompts at %.0f s", len(actions), _clock())
         motion, start = [], 0
         for text, frames in actions:
             cond = clip.encode_from_tokens_scheduled(clip.tokenize(text))
