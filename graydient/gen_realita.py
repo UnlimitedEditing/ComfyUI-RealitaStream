@@ -20,6 +20,11 @@ AUDIO_VAE = "minimax_h3_audio_vae_fp32.safetensors"
 PACK = "https://github.com/UnlimitedEditing/ComfyUI-RealitaStream"
 AUDIO_UTILS = "https://github.com/UnlimitedEditing/unlimitededting-comfy-audio-utils"
 
+# The runner image ships a cu128 torch, which ComfyUI warns is very slow on newer GPUs. Same cu130 wheels as the
+# omni-pih3-cu130 workflow, for the runner's Python 3.12.
+CU130 = [f"https://download.pytorch.org/whl/cu130/{pkg}%2Bcu130-cp312-cp312-manylinux_2_28_x86_64.whl"
+         for pkg in ("torch-2.11.0", "torchvision-0.26.0", "torchaudio-2.11.0")]
+
 DEFAULT_PROMPT = ("A person looks into the camera in a softly lit room and speaks in a warm, clear voice. "
                   "ACTION: they smile and say hello. ACTION: they lean in and explain something with their hands.")
 
@@ -144,6 +149,8 @@ def build(voice):
                            "diffusion_models/" + UNET)
     for folder, filename in (("text_encoders", TEXT_ENCODER), ("vae", VIDEO_VAE), ("vae", AUDIO_VAE)):
         wf.add_concept_mapping(f"{HF_H3}{folder}/{filename}", f"{folder}/{filename}")
+    for wheel in CU130:
+        wf.add_pip_requirement(wheel)
     wf.add_github_requirement(PACK)
     if voice:
         wf.add_github_requirement(AUDIO_UTILS)
