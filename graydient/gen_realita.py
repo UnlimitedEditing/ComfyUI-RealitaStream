@@ -147,6 +147,8 @@ def build(voice):
     if voice:
         wf.add_github_requirement(AUDIO_UTILS)
     wf.set_flag("supports_txt2vid", False)
+    wf.set_flag("supports_txt2img", False)
+    wf.set_flag("split_prompt_pos_neg", False)
     wf.set_flag("supports_img2vid", True)
     wf.set_flag("install_detected_nodes", False)
     wf.avg_elapsed = 150
