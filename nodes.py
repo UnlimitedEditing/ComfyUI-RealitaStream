@@ -38,7 +38,8 @@ def split_prompt(text):
 
 
 MAX_AREA = 640 * 640        # what fits Graydient's run limit; raise once real timings exist
-MAX_SECONDS = 10.0
+DEFAULT_FRAMES = 124
+MAX_FRAMES = 243           # about 10 s at 24 fps
 
 
 def fit_canvas(width, height, max_area=MAX_AREA):
@@ -48,9 +49,9 @@ def fit_canvas(width, height, max_area=MAX_AREA):
     return tuple(max(256, round(side * scale / 32) * 32) for side in (width, height))
 
 
-def frame_length(seconds):
-    """H3's 17k+5 frame grid at 24 fps."""
-    frames = round(min(max(seconds or 5.0, 1.0), MAX_SECONDS) * 24)
+def frame_length(length):
+    """Frames at 24 fps, rounded up to H3's 17k+5 grid; 0 means the default."""
+    frames = min(max(length or DEFAULT_FRAMES, 22), MAX_FRAMES)
     return max(0, -(-(frames - 5) // 17)) * 17 + 5
 
 
@@ -60,7 +61,7 @@ class RealitaSettings:
         return {"required": {
             "width": ("INT", {"default": 640, "min": 0, "max": 8192}),
             "height": ("INT", {"default": 640, "min": 0, "max": 8192}),
-            "seconds": ("FLOAT", {"default": 5.0, "min": 0.0, "max": 3600.0, "step": 0.5}),
+            "frames": ("INT", {"default": DEFAULT_FRAMES, "min": 0, "max": 100000}),
         }}
 
     RETURN_TYPES = ("INT", "INT", "INT")
@@ -68,8 +69,8 @@ class RealitaSettings:
     FUNCTION = "fit"
     CATEGORY = "Realita"
 
-    def fit(self, width, height, seconds):
-        return (*fit_canvas(width, height), frame_length(seconds))
+    def fit(self, width, height, frames):
+        return (*fit_canvas(width, height), frame_length(frames))
 
 
 class RealitaSplitPrompt:

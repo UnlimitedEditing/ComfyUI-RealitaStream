@@ -10,7 +10,7 @@ A temporary pack: retire it once core includes the support.
 |---|---|
 | Realita Model Loader | Loads the Realita transformer as an H3 model with the streaming forward path |
 | Realita Split Prompt | `scene ACTION: ... ACTION 51: ...` into scene and motion prompts |
-| Realita Settings | Size (area capped at 640x640, 0 = auto) and length on H3's frame grid (max 10 s) |
+| Realita Settings | Size (area capped at 640x640, 0 = auto) and length in frames at 24 fps, on H3's 17k+5 grid (default 124, max 243) |
 | Realita Streaming Sampler | Block-causal chunk sampler with an int8 KV cache |
 
 Use `simple`, 4 steps, `MiniMaxH3SigmaShift` 5 / 3, `BasicGuider` (cfg 1).

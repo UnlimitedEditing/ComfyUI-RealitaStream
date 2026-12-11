@@ -85,7 +85,7 @@ def build(voice):
                    extra_widgets={"image": "image"})
     prompt = g.node("RealitaSplitPrompt", [("prompt", "STRING", DEFAULT_PROMPT)],
                     outputs=[("scene_prompt", "STRING"), ("motion_prompts", "STRING")])
-    settings = g.node("RealitaSettings", [("width", "INT", 640), ("height", "INT", 640), ("seconds", "FLOAT", 5.0)],
+    settings = g.node("RealitaSettings", [("width", "INT", 640), ("height", "INT", 640), ("frames", "INT", 124)],
                       outputs=[("width", "INT"), ("height", "INT"), ("length", "INT")])
 
     sockets = [("clip", "CLIP", (clip, 0)), ("vae", "VAE", (vae, 0)), ("audio_vae", "VAE", (audio_vae, 0)),
@@ -123,9 +123,10 @@ def build(voice):
     g.node("SaveVideo", [("filename_prefix", "STRING", name), ("format", "COMBO", "auto"), ("codec", "COMBO", "auto")],
            sockets=[("video", "VIDEO", (video, 0))], outputs=[("video", "VIDEO")])
 
-    def field(node_id, input_name, local, index, default, help_text):
+    def field(node_id, input_name, local, index, default, help_text, minimum=None, maximum=None):
         wf.add_field_mapping(node_id=node_id, node_input_name=input_name, local_field=local, node_input_index=index,
-                             node_name=g.api[str(node_id)]["class_type"], default_value=default, help_text=help_text)
+                             node_name=g.api[str(node_id)]["class_type"], default_value=default, help_text=help_text,
+                             minimum_value=minimum, maximum_value=maximum)
 
     field(prompt, "prompt", "prompt_positive", 0, DEFAULT_PROMPT, "Scene description, then ACTION: lines for what happens next.")
     field(image, "image", "init_image_filename", 0, "example.png", "Picture of the character.")
@@ -136,7 +137,7 @@ def build(voice):
         field(loader, "audio_source_filename", "init_audio_filename", 2, "", "Voice reference clip.")
     field(settings, "width", "width", 0, 640, "Width. Area is capped at 640x640.")
     field(settings, "height", "height", 1, 640, "Height. Area is capped at 640x640.")
-    field(settings, "seconds", "length", 2, 5, "Length in seconds (up to 10).")
+    field(settings, "frames", "length", 2, 124, "Frames at 24 fps on the 17k+5 grid: 124 (5.2 s), 158, 192, 243 (10 s).", 22, 243)
     field(noise, "noise_seed", "seed", 0, 42, "Random seed.")
 
     wf.add_concept_mapping("https://huggingface.co/Comfy-Org/SenseNova-Realita/resolve/main/diffusion_models/" + UNET,
