@@ -42,15 +42,12 @@ def split_prompt(text):
     return scene, actions
 
 
-MAX_AREA = 640 * 640        # what fits Graydient's run limit; raise once real timings exist
 DEFAULT_FRAMES = 124
 
 
-def fit_canvas(width, height, max_area=MAX_AREA):
-    """Multiples of 32 with the area capped; 0 means 640. Done here so a platform default never rejects a job."""
-    width, height = width or 640, height or 640
-    scale = min(1.0, (max_area / (width * height)) ** 0.5)
-    return tuple(max(256, round(side * scale / 32) * 32) for side in (width, height))
+def fit_canvas(width, height):
+    """Multiples of 32; 0 means 640. No upper limit: the platform's run time and the GPU's memory decide."""
+    return tuple(max(256, round((side or 640) / 32) * 32) for side in (width, height))
 
 
 def frame_length(length):

@@ -140,8 +140,8 @@ def build(voice):
         field(loader, "audio_source", "init_audio_url", 0, "", "Voice reference clip.")
         field(loader, "audio_source_alt", "audio1", 1, "", "Voice reference clip.")
         field(loader, "audio_source_filename", "init_audio_filename", 2, "", "Voice reference clip.")
-    field(settings, "width", "width", 0, 640, "Width. Area is capped at 640x640.")
-    field(settings, "height", "height", 1, 640, "Height. Area is capped at 640x640.")
+    field(settings, "width", "width", 0, 640, "Width, rounded to a multiple of 32.")
+    field(settings, "height", "height", 1, 640, "Height, rounded to a multiple of 32.")
     field(settings, "frames", "length", 2, 124, "Frames at 24 fps, rounded up to the 17k+5 grid: 124 (5.2 s), 243 (10 s), 481 (20 s).", 22)
     field(noise, "noise_seed", "seed", 0, 42, "Random seed.")
 

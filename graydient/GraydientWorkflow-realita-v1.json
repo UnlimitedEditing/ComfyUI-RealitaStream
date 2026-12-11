@@ -105,7 +105,7 @@
       },
       {
         "default_value": 640,
-        "help_text": "Width. Area is capped at 640x640.",
+        "help_text": "Width, rounded to a multiple of 32.",
         "local_field": "width",
         "maximum_value": null,
         "minimum_value": null,
@@ -116,7 +116,7 @@
       },
       {
         "default_value": 640,
-        "help_text": "Height. Area is capped at 640x640.",
+        "help_text": "Height, rounded to a multiple of 32.",
         "local_field": "height",
         "maximum_value": null,
         "minimum_value": null,
