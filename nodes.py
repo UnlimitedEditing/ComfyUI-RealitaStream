@@ -22,6 +22,7 @@ import comfy.samplers
 import comfy.sd
 import comfy.utils
 import folder_paths
+import nodes
 
 from . import realita_h3_model as h3
 
@@ -29,6 +30,7 @@ CHUNK_FRAMES = 17          # one streaming chunk = 5 latent frames = 17 video fr
 DEFAULT_ACTION_FRAMES = 85
 # "ACTION:" or "ACTION 102:" separates motion prompts inside one prompt line (Graydient collapses newlines)
 _ACTION = re.compile(r"\bACTION(?:\s+(\d+))?\s*:", re.IGNORECASE)
+_PICTURE = re.compile(r"(?<!<)\b(?:image|picture)\s*([1-4])\b", re.IGNORECASE)
 
 
 def split_prompt(text):
@@ -74,6 +76,25 @@ class RealitaSettings:
         return (*fit_canvas(width, height), frame_length(frames))
 
 
+class RealitaOptionalImage:
+    """An extra reference picture. Left blank it outputs None, which the reference node skips, so an unused
+    platform slot adds nothing."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"image": ("STRING", {"default": ""})}}
+
+    RETURN_TYPES = ("IMAGE",)
+    FUNCTION = "load"
+    CATEGORY = "Realita"
+
+    def load(self, image):
+        name = (image or "").strip()
+        if not name:
+            return (None,)
+        return (nodes.LoadImage().load_image(name)[0],)
+
+
 class RealitaSplitPrompt:
     @classmethod
     def INPUT_TYPES(cls):
@@ -87,7 +108,9 @@ class RealitaSplitPrompt:
     def split(self, prompt):
         scene, actions = split_prompt(prompt)
         # <Picture 1> is how ref2va prompts point at the reference image
-        if "<Picture" not in scene:
+        # platforms treat < > as their own syntax, so users write "image2" or "picture 2"
+        scene = _PICTURE.sub(r"<Picture \1>", scene)
+        if "<Picture 1>" not in scene:
             scene = f"The character is the one in <Picture 1>. {scene}".strip()
         motion = " ".join(f"ACTION {frames}: {body}" for body, frames in actions)
         return (scene, motion)
@@ -236,12 +259,14 @@ class RealitaStreamingSampler:
 NODE_CLASS_MAPPINGS = {
     "RealitaSettings": RealitaSettings,
     "RealitaSplitPrompt": RealitaSplitPrompt,
+    "RealitaOptionalImage": RealitaOptionalImage,
     "RealitaModelLoader": RealitaModelLoader,
     "RealitaStreamingSampler": RealitaStreamingSampler,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
     "RealitaSettings": "Realita Settings",
     "RealitaSplitPrompt": "Realita Split Prompt",
+    "RealitaOptionalImage": "Realita Optional Reference Image",
     "RealitaModelLoader": "Realita Model Loader",
     "RealitaStreamingSampler": "Realita Streaming Sampler",
 }

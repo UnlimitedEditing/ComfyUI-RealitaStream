@@ -10,7 +10,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "..", "..", "graydient-workflow-tooling-unofficial"))
-from graydient_builder import GraydientWorkflow  # noqa: E402
+from graydient_builder import GraydientWorkflow, lint_workflow  # noqa: E402
 
 HF_H3 = "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/"
 UNET = "minimax_h3_sensenova_realita_v1_pruned_int8_convrot.safetensors"
@@ -77,9 +77,10 @@ def build(voice):
     name = "realita-voice" if voice else "realita"
     wf = GraydientWorkflow(
         name=name,
-        description=("Reference-to-video only: one picture shows who the character is, and your text sets the scene and action. "
+        description=("Reference-to-video only: your picture shows who the character is, and your text sets the scene and action. "
                      "The picture is not used as the first frame, and there is no text-only mode. Attach or reply to a picture, "
-                     "or a placeholder drawing is used. Write the scene, then add ACTION: lines for what happens next, in order. "
+                     "or a placeholder drawing is used. You can add up to three more pictures as image2, image3 and image4 "
+                     "and name them that way in your text. Write the scene, then add ACTION: lines for what happens next, in order. "
                      + ("Also attach a short voice clip to set how the character sounds. " if voice else "")
                      + "Makes video with sound, built on SenseNova-Realita and MiniMax-H3."))
     g = Graph()
@@ -90,6 +91,7 @@ def build(voice):
     audio_vae = g.node("VAELoader", [("vae_name", "COMBO", AUDIO_VAE)], outputs=[("VAE", "VAE")])
     image = g.node("LoadImage", [("image", "COMBO", "example.png")], outputs=[("IMAGE", "IMAGE"), ("MASK", "MASK")],
                    extra_widgets={"image": "image"})
+    extras = [g.node("RealitaOptionalImage", [("image", "STRING", "")], outputs=[("IMAGE", "IMAGE")]) for _ in range(3)]
     prompt = g.node("RealitaSplitPrompt", [("prompt", "STRING", DEFAULT_PROMPT)],
                     outputs=[("scene_prompt", "STRING"), ("motion_prompts", "STRING")])
     settings = g.node("RealitaSettings", [("width", "INT", 640), ("height", "INT", 640), ("frames", "INT", 124)],
@@ -97,6 +99,7 @@ def build(voice):
 
     sockets = [("clip", "CLIP", (clip, 0)), ("vae", "VAE", (vae, 0)), ("audio_vae", "VAE", (audio_vae, 0)),
                ("ref_images.ref_image_0", "IMAGE", (image, 0))]
+    sockets += [(f"ref_images.ref_image_{i}", "IMAGE", (node, 0)) for i, node in enumerate(extras, 1)]
     if voice:
         loader = g.node("Load Audio Any", [("audio_source", "STRING", ""), ("audio_source_alt", "STRING", ""),
                                            ("audio_source_filename", "STRING", "")], outputs=[("audio", "AUDIO")])
@@ -138,6 +141,8 @@ def build(voice):
     field(prompt, "prompt", "prompt_positive", 0, DEFAULT_PROMPT, "Scene description, then ACTION: lines for what happens next.")
     field(image, "image", "init_image_filename", 0, "example.png", "Reference picture of the character (not the first frame).")
     field(image, "image", "image1", 0, "example.png", "Reference picture of the character (not the first frame).")
+    for n, node in enumerate(extras, 2):
+        field(node, "image", f"image{n}", 0, "", f"Optional reference picture {n}. Call it image{n} in your text.")
     if voice:
         field(loader, "audio_source", "init_audio_url", 0, "", "Voice reference clip.")
         field(loader, "audio_source_alt", "audio1", 1, "", "Voice reference clip.")
@@ -163,7 +168,12 @@ def build(voice):
     wf.set_flag("install_detected_nodes", False)
     wf.avg_elapsed = 150
     wf.set_workflows(g.standard(), g.api)
-    wf.save(os.path.join(HERE, f"GraydientWorkflow-{name}-v1.json"))
+    # The linter's schema only lists autogrow slot 0. Slots 1-3 were checked against ComfyUI c21722a
+    # (MiniMaxH3ReferenceToVideo, up to 9 ref_images). Bypass for those keys only.
+    errors = [i for i in lint_workflow(wf.to_dict())[1] if i.level == "ERROR"]
+    unexpected = [i for i in errors if not any(f"input 'ref_images.ref_image_{n}'" in i.message for n in (1, 2, 3))]
+    assert not unexpected, [i.message for i in unexpected]
+    wf.save(os.path.join(HERE, f"GraydientWorkflow-{name}-v1.json"), force=True)
 
 
 for with_voice in (False, True):
