@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Vendored from ComfyUI PR #18366 by kijai (commit 3844384), comfy/ldm/minimax/model.py.
+# ComfyUI PR #18366 by kijai (commit 3844384), comfy/ldm/minimax/model.py, unmodified below this header.
 # Streaming design from OpenSenseNova/SenseNova-Realita (Apache-2.0).
-# Changed here: the KV cache is plain int8 tensors, so it needs none of the newer ComfyUI
-# internals (quantize_cache, WritableWeight, KVCacheModel, ModelState).
+# Needs a ComfyUI with writable weights and model state (0.48.0 or newer).
 """MiniMax H3 audio-video DiT.
 
 Single-stream packed-token transformer denoising video (24ch, patch 1x2x2) and
@@ -22,6 +21,7 @@ velocity back, so _forward only ever sees the stream's own latent.
 """
 
 import bisect
+import contextlib
 import functools
 import itertools
 import math
@@ -30,12 +30,14 @@ import torch
 import torch.nn as nn
 
 import comfy.ldm.common_dit
+import comfy.memory_management
 import comfy.model_management
 import comfy.model_prefetch
 import comfy.ops
 import comfy.patcher_extension
 import comfy.quant_ops
 from comfy.ldm.modules.attention import ComfyAttention, AttentionTensorContainer, optimized_attention
+from comfy.ldm.wan.model_animate2 import quantize_cache
 
 FRAME_PER_TOKEN = (1, 4, 4, 4, 4)
 FRAME_RESCALE = 5.0 / 3.0
@@ -632,38 +634,59 @@ class StreamPlan:
 
 
 def _quantize_kv(t):
-    scale = t.detach().abs().amax().float().clamp(min=1e-8) / 127.0
-    return (t.float() / scale).round_().clamp_(-127, 127).to(torch.int8), scale
-
-
-def _dequantize_kv(entry, device, dtype):
-    q, scale = entry
-    return q.to(device).to(torch.float32).mul_(scale.to(device)).to(dtype)
+    qdata, params = quantize_cache(t, "int8")
+    return comfy.quant_ops.QuantizedTensor(qdata, "TensorWiseINT8Layout", params)
 
 
 class StreamCache:
-    """Per-block int8 (K, V) of the committed entries: ("global" | "reference" | "prompt" | "video" | "audio", index).
-    store_device None keeps the cache next to the model; "cpu" trades speed for VRAM."""
+    """Per-block int8 (K, V) of one CFG branch's committed entries: ("global" | "reference" | "prompt" | "video" | "audio", index).
+    Each entry takes a writable slot sized for its kind's longest entry, so dynamic VRAM pages the cache like weights."""
 
-    def __init__(self, plan, num_blocks, store_device=None):
+    def __init__(self, plan, num_blocks, heads, head_dim, dtype, slots):
         self.plan = plan
-        self.num_blocks = num_blocks
-        self.store_device = store_device
-        self.entries = {}  # key -> per-block [(K, V)]
+        # no `dtype` attribute: _apply_model casts every extra cond that has one
+        self.heads, self.head_dim, self.kv_dtype = heads, head_dim, dtype
+        self.templates = {}
+        self.free = {kind: [nn.ModuleList([comfy.ops.WritableWeight((comfy.memory_management.vram_aligned_size(self.template(rows)),), torch.uint8)
+                                           for _ in range(num_blocks)]) for _ in range(count)]
+                     for kind, (count, rows) in slots.items()}
+        self.slots = [slot for kind_slots in self.free.values() for slot in kind_slots]
+        self.entries = {}  # key -> (slot, rows)
         self.fixed_positions = {}
         self.prompt = None
 
-    def claim(self, key):
+    def template(self, rows):
+        # meta (K, V) of one entry; any entry reinterprets the front of its slot's buffer
+        if rows not in self.templates:
+            self.templates[rows] = [_quantize_kv(torch.empty((rows * self.heads, self.head_dim), device="meta", dtype=self.kv_dtype)) for _ in range(2)]
+        return self.templates[rows]
+
+    def claim(self, key, rows):
         kind, c = key
         if kind in ("video", "audio"):
-            # committing chunk c drops what chunk c + 1 won't attend to; the running pass still holds its own references
+            # committing chunk c drops what chunk c + 1 won't attend to; it writes into those slots, each block reading its prefix first
             for old in [k for k in self.entries if k[0] in ("video", "audio") and not self.plan.keeps(c, k)]:
                 self.release(old)
-        self.entries[key] = [None] * self.num_blocks
+        self.entries[key] = (self.free[kind].pop(), rows)
         return self.entries[key]
 
     def release(self, key):
-        del self.entries[key]
+        slot, _ = self.entries.pop(key)
+        self.free[key[0]].append(slot)
+
+    @contextlib.contextmanager
+    def layer(self, i, device, read, write):
+        """Block i's (K, V) views of the read entries and of the entries being written; a written entry can share a read entry's slot."""
+        with contextlib.ExitStack() as stack:
+            layers = list(dict.fromkeys(slot[i] for slot, _ in read + write))
+            written = [slot[i] for slot, _ in write]
+            unprefetched = [layer for layer in layers if layer.comfy_cast_weights and not hasattr(layer, "_prefetch")]
+            if unprefetched:
+                stack.callback(comfy.model_prefetch.cleanup_prefetched_modules, self, unprefetched)
+                comfy.model_prefetch.pin_modules(unprefetched, device)
+            values = {layer: stack.enter_context(layer.access(device, write=layer in written))[0] for layer in layers}
+            views = [comfy.memory_management.interpret_gathered_like(self.template(rows), values[slot[i]]) for slot, rows in read + write]
+            yield views[:len(read)], views[len(read):]
 
     def positions(self, key, current):
         kind, i = key
@@ -862,15 +885,13 @@ class MiniMaxH3Model(nn.Module):
         k = attn.k_norm(k.view(s, attn.heads, attn.head_dim))
         v = v.view(s, attn.heads, attn.head_dim)
         if prefix:
-            k = torch.cat([_dequantize_kv(e[0], k.device, k.dtype) for e in prefix] + [k])
-            v = torch.cat([_dequantize_kv(e[1], v.device, v.dtype) for e in prefix] + [v])
+            k = torch.cat([e[0].dequantize().view(-1, attn.heads, attn.head_dim) for e in prefix] + [k])
+            v = torch.cat([e[1].dequantize().view(-1, attn.heads, attn.head_dim) for e in prefix] + [v])
         if store:
             # after the prefix read: the stored entries may overwrite slots of entries this commit drops
-            for (entry, i, where), a, b in zip(store, k[-s:].split(split), v[-s:].split(split)):
-                kv = [_quantize_kv(a), _quantize_kv(b)]
-                if where is not None:
-                    kv = [(q.to(where), sc.to(where)) for q, sc in kv]
-                entry[i] = tuple(kv)
+            for (dest_k, dest_v), a, b in zip(store, k[-s:].split(split), v[-s:].split(split)):
+                dest_k.copy_(_quantize_kv(a))
+                dest_v.copy_(_quantize_kv(b))
         rot = q_table.shape[-3] * 2
         comfy.quant_ops.ck.apply_rope_split_half1_(q.unsqueeze(0)[..., :rot], q_table)
         comfy.quant_ops.ck.apply_rope_split_half1_(k.unsqueeze(0)[..., :rot], k_table)
@@ -887,16 +908,23 @@ class MiniMaxH3Model(nn.Module):
         k_table = rope_rotation_table(self.rope_freqs(key_positions, device), h.dtype)
         q_table = k_table[:, k_table.shape[1] - h.shape[0]:]
         read = [cache.entries[key] for key in keys]
-        write = [cache.claim(key) for key, _ in commit]
+        write = [cache.claim(key, n) for key, n in commit]
+        # a slot that is read and then rewritten keeps its contents
+        for entries, read_before_write in ((write, False), (read, True)):
+            for slot, _ in entries:
+                for layer in slot:
+                    layer.read_before_write = read_before_write
         split = [n for _, n in commit]
-        prefetch_queue = comfy.model_prefetch.make_prefetch_queue(list(self.blocks), device, transformer_options)
+        units = [(block, *dict.fromkeys(slot[i] for slot, _ in read + write)) for i, block in enumerate(self.blocks)]
+        prefetch_queue = comfy.model_prefetch.make_prefetch_queue(units, device, transformer_options)
         for i, block in enumerate(self.blocks):
             comfy.model_prefetch.prefetch_queue_pop(prefetch_queue, device, block, malloc_scope="block")
             transformer_options["block_index"] = i
-            attention = functools.partial(self._stream_attention, block.attn, q_table=q_table, k_table=k_table,
-                                          prefix=[entry[i] for entry in read], store=[(entry, i, cache.store_device) for entry in write], split=split)
-            h = block(h, t_emb, mod_segments, None, transformer_options=transformer_options, attention=attention)
-            del attention
+            with cache.layer(i, device, read, write) as (prefix, store):
+                attention = functools.partial(self._stream_attention, block.attn, q_table=q_table, k_table=k_table, prefix=prefix, store=store, split=split)
+                h = block(h, t_emb, mod_segments, None, transformer_options=transformer_options, attention=attention)
+            # drop the slot views before leaving the block's allocation scope
+            del attention, prefix, store
         comfy.model_prefetch.prefetch_queue_pop(prefetch_queue, device, None, malloc_scope="block")
         return h
 
@@ -928,25 +956,29 @@ class MiniMaxH3Model(nn.Module):
         self._stream_pass(h, t_emb, mod_segments, positions, cache, [("global", 0)], 0, [(("reference", 0), h.shape[0])], transformer_options)
         cache.fixed_positions[("reference", 0)] = positions
 
-    def stream_plan(self, latent_shapes, payload, motion):
-        """Chunk plan for one sample; motion is [(embeds, tags, start_chunk)]."""
+    def stream_cache(self, latent_shapes, text_len, payload, dtype):
+        """The empty StreamCache of one CFG branch, with slots for everything its stream commits."""
         if payload.get("keyframes"):
-            raise ValueError("Realita streaming doesn't support guide frames: remove first_frame/last_frame and MiniMax H3 Add Guide.")
+            raise ValueError("Sampler MiniMax H3 Streaming doesn't support guide frames: remove first_frame/last_frame and MiniMax H3 Add Guide.")
         video_shape, audio_t = latent_shapes[0], latent_shapes[1][-1]
         _, ph, pw = self.patch_size
-        lat_h, lat_w = -(-video_shape[-2] // ph) * ph, -(-video_shape[-1] // pw) * pw
-        return StreamPlan(video_shape[-3], lat_h, lat_w, audio_t, [start for _, _, start in motion] or [0])
+        lat_h, lat_w = -(-video_shape[3] // ph) * ph, -(-video_shape[4] // pw) * pw
+        motion = payload.get("motion_prompts", [])
+        plan = StreamPlan(video_shape[2], lat_h, lat_w, audio_t, [start for _, _, start in motion] or [0])
+        slots = {"global": (1, text_len)} | plan.chunk_slots()
+        if payload.get("refs"):
+            slots["reference"] = (1, PackedLayout(text_len, 0, lat_h, lat_w, 0, refs=payload["refs"]).position_ids.shape[0] - text_len)
+        if motion:
+            slots["prompt"] = (1, max(embeds.shape[0] for embeds, _, _ in motion))
+        attn = self.blocks[0].attn
+        return StreamCache(plan, len(self.blocks), attn.heads, attn.head_dim, dtype, slots)
 
-    def _forward_stream(self, video_x, audio_x, context, payload, stream, sigma_v, t_v, t_a, shift_v, shift_a, vis_aug, aud_aug,
+    def _forward_stream(self, video_x, audio_x, context, payload, stream, cache, sigma_v, t_v, t_a, shift_v, shift_a, vis_aug, aud_aug,
                         transformer_options, denoise_mask=None, audio_denoise_mask=None):
         """One call of the streaming sampler: denoise or commit chunk stream.chunk; the rest of the latent gets zero velocity."""
         device, dtype = video_x.device, context.dtype
         lat_h, lat_w = video_x.shape[3], video_x.shape[4]
-        motion = stream.motion
-        if stream.cache is None:
-            plan = self.stream_plan((video_x.shape, audio_x.shape), payload, motion)
-            stream.cache = StreamCache(plan, len(self.blocks), stream.store_device)
-        cache = stream.cache
+        motion = payload.get("motion_prompts", [])
         if ("global", 0) not in cache.entries:
             self._stream_conditions(video_x, audio_x, context, payload, cache, vis_aug, aud_aug, transformer_options)
         plan = cache.plan
@@ -958,7 +990,6 @@ class MiniMaxH3Model(nn.Module):
                 if cache.prompt is not None:
                     cache.release(("prompt", cache.prompt))
                 embeds, tags, _ = motion[segment]
-                embeds = self.preprocess_text_embeds(embeds.to(device=device, dtype=dtype))[0]
                 positions = torch.zeros(embeds.shape[0], 3, dtype=torch.float64)
                 positions[:, 0] = STREAM_PROMPT_ORIGIN + torch.arange(embeds.shape[0], dtype=torch.float64)
                 self._stream_text(embeds, tags, positions, cache, keys, ("prompt", segment), transformer_options)
@@ -1052,7 +1083,8 @@ class MiniMaxH3Model(nn.Module):
                       + (1.0 + (scale - 1.0) * sigma_a).to(out[1].dtype) * out[1])
         return out
 
-    def _forward(self, x, timestep, context, transformer_options={}, minimax_payload=None, denoise_mask=None, audio_denoise_mask=None, **kwargs):
+    def _forward(self, x, timestep, context, transformer_options={}, minimax_payload=None, denoise_mask=None, audio_denoise_mask=None,
+                 minimax_stream_cache=None, **kwargs):
         video_x, audio_x = x[0], x[1]
         orig_t, orig_h, orig_w = video_x.shape[2], video_x.shape[3], video_x.shape[4]
         video_x = comfy.ldm.common_dit.pad_to_patch_size(video_x, self.patch_size)
@@ -1085,9 +1117,9 @@ class MiniMaxH3Model(nn.Module):
         vis_aug = float(payload.get("visual_cond_noise_aug", VISUAL_COND_TIMESTEP))
         aud_aug = float(payload.get("audio_cond_noise_aug", AUDIO_COND_TIMESTEP))
 
-        stream = transformer_options.get("realita_stream")
+        stream = transformer_options.get("minimax_h3_stream")
         if stream is not None:
-            video_out, audio_out = self._forward_stream(video_x, audio_x, context, payload, stream, sigma_v, t_v, t_a, shift_v, shift_a,
+            video_out, audio_out = self._forward_stream(video_x, audio_x, context, payload, stream, minimax_stream_cache, sigma_v, t_v, t_a, shift_v, shift_a,
                                                         vis_aug, aud_aug, transformer_options, denoise_mask, audio_denoise_mask)
             return [-video_out[:, :, :orig_t, :orig_h, :orig_w].to(video_x.dtype), -audio_out.to(audio_x.dtype)]
 

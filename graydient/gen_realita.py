@@ -108,7 +108,7 @@ def build(voice):
     sigmas = g.node("BasicScheduler", [("scheduler", "COMBO", "simple"), ("steps", "INT", 4), ("denoise", "FLOAT", 1.0)],
                     sockets=[("model", "MODEL", (shift, 0))], outputs=[("SIGMAS", "SIGMAS")])
     sampler = g.node("RealitaStreamingSampler",
-                     [("motion_prompts", "STRING", (prompt, 1)), ("cache_device", "COMBO", "auto")],
+                     [("motion_prompts", "STRING", (prompt, 1))],
                      sockets=[("clip", "CLIP", (clip, 0))], outputs=[("SAMPLER", "SAMPLER")])
     guider = g.node("BasicGuider", sockets=[("model", "MODEL", (shift, 0)), ("conditioning", "CONDITIONING", (cond, 0))],
                     outputs=[("GUIDER", "GUIDER")])

@@ -12,9 +12,12 @@ from types import SimpleNamespace
 import psutil
 import torch
 
+import comfy.conds
 import comfy.k_diffusion.sampling
+import comfy.ldm.qwen_image21.model
 import comfy.model_base
 import comfy.model_management
+import comfy.model_state
 import comfy.samplers
 import comfy.sd
 import comfy.utils
@@ -129,21 +132,31 @@ class RealitaModelLoader:
         return (model,)
 
 
-def _cache_bytes(diffusion_model, plan, text_len, ref_rows, motion):
-    attn = diffusion_model.blocks[0].attn
-    rows = text_len + ref_rows + max([e.shape[1] for e, _, _ in motion] or [0])
-    # one extra video + audio entry is alive while a commit replaces old ones
-    slots = plan.chunk_slots()
-    rows += sum((count + 1) * size for count, size in slots.values())
-    return rows * attn.heads * attn.head_dim * 2 * len(diffusion_model.blocks)  # int8 K and V
-
-
 def _clock():
     """Seconds since ComfyUI started: hosted runners time a job from there."""
     return time.time() - psutil.Process().create_time()
 
 
-def sample_realita_streaming(model, x, sigmas, extra_args=None, callback=None, disable=None, motion=(), cache_device="auto"):
+def _stream_writable_model(guider, diffusion_model, latent_shapes, motion):
+    """The PR's BaseModel.extra_conds and stream_writable_model steps, done here so core stays untouched: motion
+    prompts go into the payload, and every cond gets its own StreamCache."""
+    dtype = guider.inner_model.get_dtype_inference()
+    caches = []
+    for conditions in guider.conds.values():
+        for cond in conditions:
+            cond["model_conds"] = c = cond["model_conds"].copy()
+            payload = c["minimax_payload"].cond
+            if motion:
+                payload["motion_prompts"] = [(diffusion_model.preprocess_text_embeds(
+                    embeds.to(device=guider.model_patcher.load_device, dtype=dtype))[0], tags, start)
+                    for embeds, tags, start in motion]
+            cache = diffusion_model.stream_cache(latent_shapes, c["c_crossattn"].cond.shape[1], payload, dtype)
+            c["minimax_stream_cache"] = comfy.conds.CONDConstant(cache)
+            caches.append(cache)
+    return comfy.ldm.qwen_image21.model.KVCacheModel([slot for cache in caches for slot in cache.slots])
+
+
+def sample_realita_streaming(model, x, sigmas, extra_args=None, callback=None, disable=None, motion=()):
     """Block-causal chunk sampler: every chunk runs all sigmas as x0 plus fresh noise, then a clean
     pass commits it to the KV cache. The model computes only the current chunk of the full latent."""
     logging.info("Realita sampling starts at %.0f s", _clock())
@@ -161,31 +174,15 @@ def sample_realita_streaming(model, x, sigmas, extra_args=None, callback=None, d
     video_shape, audio_shape = shapes
     chunks = h3.stream_chunks(video_shape[2], audio_shape[-1])
 
-    store_device = None
-    if cache_device == "cpu":
-        store_device = torch.device("cpu")
-    elif cache_device == "auto" and x.device.type != "cpu":
-        cond = next(iter(guider.conds.values()))[0]["model_conds"]
-        payload = cond["minimax_payload"].cond
-        plan = diffusion_model.stream_plan(shapes, payload, list(motion))
-        text_len = cond["c_crossattn"].cond.shape[1]
-        refs = payload.get("refs")
-        ref_rows = 0
-        if refs:
-            layout = h3.PackedLayout(text_len, 0, video_shape[3], video_shape[4], 0, refs=refs)
-            ref_rows = layout.position_ids.shape[0] - text_len
-        need = _cache_bytes(diffusion_model, plan, text_len, ref_rows, motion)
-        comfy.model_management.free_memory(need * 1.2, x.device, keep_loaded=comfy.model_management.current_loaded_models[:1])
-        free = comfy.model_management.get_free_memory(x.device)
-        if free < need * 1.2:
-            store_device = torch.device("cpu")
-        logging.info("Realita KV cache: %.1f GB needed, %.1f GB free, stored on %s",
-                     need / 1e9, free / 1e9, store_device or x.device)
-
+    cache_model = _stream_writable_model(guider, diffusion_model, shapes, list(motion))
+    # the K/V caches load as a writable model that dynamic VRAM pages like weights, released when the node ends
+    state = comfy.model_state.ModelState()
+    state.load(cache_model, x.device)
+    comfy.model_management.register_ephemeral_model(state)
     transformer_options = extra_args["model_options"].setdefault("transformer_options", {})
     # not a dict: calc_cond_batch rebuilds nested dicts of transformer_options on every call
-    stream = SimpleNamespace(chunk=0, commit=False, cache=None, motion=list(motion), store_device=store_device)
-    transformer_options["realita_stream"] = stream
+    stream = SimpleNamespace(chunk=0, commit=False)
+    transformer_options["minimax_h3_stream"] = stream
     s_in = x.new_ones([x.shape[0]])
     steps = len(sigmas) - 1
     try:
@@ -210,8 +207,7 @@ def sample_realita_streaming(model, x, sigmas, extra_args=None, callback=None, d
                 model(x, 0 * s_in, **extra_args)
             logging.info("Realita chunk %d/%d done at %.0f s", c + 1, len(chunks), _clock())
     finally:
-        transformer_options.pop("realita_stream", None)
-        stream.cache = None
+        transformer_options.pop("minimax_h3_stream", None)
     return x
 
 
@@ -221,14 +217,13 @@ class RealitaStreamingSampler:
         return {"required": {
             "clip": ("CLIP",),
             "motion_prompts": ("STRING", {"multiline": True, "default": ""}),
-            "cache_device": (["auto", "gpu", "cpu"],),
         }}
 
     RETURN_TYPES = ("SAMPLER",)
     FUNCTION = "build"
     CATEGORY = "Realita"
 
-    def build(self, clip, motion_prompts, cache_device):
+    def build(self, clip, motion_prompts):
         leading, actions = split_prompt(motion_prompts)
         if leading:
             actions.insert(0, (leading, DEFAULT_ACTION_FRAMES))
@@ -238,7 +233,7 @@ class RealitaStreamingSampler:
             cond = clip.encode_from_tokens_scheduled(clip.tokenize(text))
             motion.append((cond[0][0], cond[0][1].get("minimax_token_tags"), start))
             start += max(1, round(frames / CHUNK_FRAMES))
-        sampler = comfy.samplers.KSAMPLER(sample_realita_streaming, extra_options={"motion": motion, "cache_device": cache_device})
+        sampler = comfy.samplers.KSAMPLER(sample_realita_streaming, extra_options={"motion": motion})
         return (sampler,)
 
 
