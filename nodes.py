@@ -44,7 +44,6 @@ def split_prompt(text):
 
 MAX_AREA = 640 * 640        # what fits Graydient's run limit; raise once real timings exist
 DEFAULT_FRAMES = 124
-MAX_FRAMES = 243           # about 10 s at 24 fps
 
 
 def fit_canvas(width, height, max_area=MAX_AREA):
@@ -55,8 +54,8 @@ def fit_canvas(width, height, max_area=MAX_AREA):
 
 
 def frame_length(length):
-    """Frames at 24 fps, rounded up to H3's 17k+5 grid; 0 means the default."""
-    frames = min(max(length or DEFAULT_FRAMES, 22), MAX_FRAMES)
+    """Frames at 24 fps, rounded up to H3's 17k+5 grid; 0 means the default. No upper limit: the platform's own applies."""
+    frames = max(length or DEFAULT_FRAMES, 22)
     return max(0, -(-(frames - 5) // 17)) * 17 + 5
 
 

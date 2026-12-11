@@ -160,9 +160,9 @@
       },
       {
         "default_value": 124,
-        "help_text": "Frames at 24 fps on the 17k+5 grid: 124 (5.2 s), 158, 192, 243 (10 s).",
+        "help_text": "Frames at 24 fps, rounded up to the 17k+5 grid: 124 (5.2 s), 243 (10 s), 481 (20 s).",
         "local_field": "length",
-        "maximum_value": 243,
+        "maximum_value": null,
         "minimum_value": 22,
         "node_id": 7,
         "node_input_index": 2,

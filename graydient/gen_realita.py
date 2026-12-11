@@ -142,7 +142,7 @@ def build(voice):
         field(loader, "audio_source_filename", "init_audio_filename", 2, "", "Voice reference clip.")
     field(settings, "width", "width", 0, 640, "Width. Area is capped at 640x640.")
     field(settings, "height", "height", 1, 640, "Height. Area is capped at 640x640.")
-    field(settings, "frames", "length", 2, 124, "Frames at 24 fps on the 17k+5 grid: 124 (5.2 s), 158, 192, 243 (10 s).", 22, 243)
+    field(settings, "frames", "length", 2, 124, "Frames at 24 fps, rounded up to the 17k+5 grid: 124 (5.2 s), 243 (10 s), 481 (20 s).", 22)
     field(noise, "noise_seed", "seed", 0, 42, "Random seed.")
 
     wf.add_concept_mapping("https://huggingface.co/Comfy-Org/SenseNova-Realita/resolve/main/diffusion_models/" + UNET,
