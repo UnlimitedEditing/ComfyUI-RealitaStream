@@ -68,7 +68,7 @@
         "weight_field_mapping": null
       }
     ],
-    "description": "Talking character video with sound from one picture. Write the scene, then add ACTION: lines for what happens next, in order. Attach a short voice clip to set how the character sounds. Built on SenseNova-Realita and MiniMax-H3.",
+    "description": "Reference-to-video only: one picture shows who the character is, and your text sets the scene and action. The picture is not used as the first frame, and there is no text-only mode. Attach or reply to a picture, or a placeholder drawing is used. Write the scene, then add ACTION: lines for what happens next, in order. Also attach a short voice clip to set how the character sounds. Makes video with sound, built on SenseNova-Realita and MiniMax-H3.",
     "field_mapping": [
       {
         "default_value": "A person looks into the camera in a softly lit room and speaks in a warm, clear voice. ACTION: they smile and say hello. ACTION: they lean in and explain something with their hands.",
@@ -83,7 +83,7 @@
       },
       {
         "default_value": "example.png",
-        "help_text": "Picture of the character.",
+        "help_text": "Reference picture of the character (not the first frame).",
         "local_field": "init_image_filename",
         "maximum_value": null,
         "minimum_value": null,
@@ -94,7 +94,7 @@
       },
       {
         "default_value": "example.png",
-        "help_text": "Picture of the character.",
+        "help_text": "Reference picture of the character (not the first frame).",
         "local_field": "image1",
         "maximum_value": null,
         "minimum_value": null,

@@ -77,9 +77,11 @@ def build(voice):
     name = "realita-voice" if voice else "realita"
     wf = GraydientWorkflow(
         name=name,
-        description=("Talking character video with sound from one picture. Write the scene, then add ACTION: lines for what "
-                     "happens next, in order. " + ("Attach a short voice clip to set how the character sounds. " if voice else "")
-                     + "Built on SenseNova-Realita and MiniMax-H3."))
+        description=("Reference-to-video only: one picture shows who the character is, and your text sets the scene and action. "
+                     "The picture is not used as the first frame, and there is no text-only mode. Attach or reply to a picture, "
+                     "or a placeholder drawing is used. Write the scene, then add ACTION: lines for what happens next, in order. "
+                     + ("Also attach a short voice clip to set how the character sounds. " if voice else "")
+                     + "Makes video with sound, built on SenseNova-Realita and MiniMax-H3."))
     g = Graph()
     unet = g.node("RealitaModelLoader", [("unet_name", "COMBO", UNET)], outputs=[("MODEL", "MODEL")])
     clip = g.node("CLIPLoader", [("clip_name", "COMBO", TEXT_ENCODER), ("type", "COMBO", "minimax"), ("device", "COMBO", "default")],
@@ -134,8 +136,8 @@ def build(voice):
                              minimum_value=minimum, maximum_value=maximum)
 
     field(prompt, "prompt", "prompt_positive", 0, DEFAULT_PROMPT, "Scene description, then ACTION: lines for what happens next.")
-    field(image, "image", "init_image_filename", 0, "example.png", "Picture of the character.")
-    field(image, "image", "image1", 0, "example.png", "Picture of the character.")
+    field(image, "image", "init_image_filename", 0, "example.png", "Reference picture of the character (not the first frame).")
+    field(image, "image", "image1", 0, "example.png", "Reference picture of the character (not the first frame).")
     if voice:
         field(loader, "audio_source", "init_audio_url", 0, "", "Voice reference clip.")
         field(loader, "audio_source_alt", "audio1", 1, "", "Voice reference clip.")
