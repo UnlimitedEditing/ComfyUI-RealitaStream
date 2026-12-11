@@ -89,8 +89,8 @@ def build(voice):
                   outputs=[("CLIP", "CLIP")])
     vae = g.node("VAELoader", [("vae_name", "COMBO", VIDEO_VAE)], outputs=[("VAE", "VAE")])
     audio_vae = g.node("VAELoader", [("vae_name", "COMBO", AUDIO_VAE)], outputs=[("VAE", "VAE")])
-    image = g.node("LoadImage", [("image", "COMBO", "example.png")], outputs=[("IMAGE", "IMAGE"), ("MASK", "MASK")],
-                   extra_widgets={"image": "image"})
+    sources = ("image1", "init_image_filename", "init_image_url")
+    image = g.node("RealitaReferenceImage", [(n, "STRING", "") for n in sources], outputs=[("IMAGE", "IMAGE")])
     extras = [g.node("RealitaOptionalImage", [("image", "STRING", "")], outputs=[("IMAGE", "IMAGE")]) for _ in range(3)]
     prompt = g.node("RealitaSplitPrompt", [("prompt", "STRING", DEFAULT_PROMPT)],
                     outputs=[("scene_prompt", "STRING"), ("motion_prompts", "STRING")])
@@ -139,8 +139,8 @@ def build(voice):
                              minimum_value=minimum, maximum_value=maximum)
 
     field(prompt, "prompt", "prompt_positive", 0, DEFAULT_PROMPT, "Scene description, then ACTION: lines for what happens next.")
-    field(image, "image", "init_image_filename", 0, "example.png", "Reference picture of the character (not the first frame).")
-    field(image, "image", "image1", 0, "example.png", "Reference picture of the character (not the first frame).")
+    for index, source in enumerate(sources):
+        field(image, source, source, index, "", "Reference picture of the character (not the first frame).")
     for n, node in enumerate(extras, 2):
         field(node, "image", f"image{n}", 0, "", f"Optional reference picture {n}. Call it image{n} in your text.")
     if voice:

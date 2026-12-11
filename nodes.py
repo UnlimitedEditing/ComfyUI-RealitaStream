@@ -21,6 +21,9 @@ import comfy.model_state
 import comfy.samplers
 import comfy.sd
 import comfy.utils
+import hashlib
+import os
+import urllib.request
 import folder_paths
 import nodes
 
@@ -74,6 +77,42 @@ class RealitaSettings:
 
     def fit(self, width, height, frames):
         return (*fit_canvas(width, height), frame_length(frames))
+
+
+class RealitaReferenceImage:
+    """The main reference picture. Each way a platform can deliver it gets its own widget, so an unused one
+    cannot overwrite the picture that was supplied. The log says which one was used."""
+
+    SOURCES = ("image1", "init_image_filename", "init_image_url")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {name: ("STRING", {"default": ""}) for name in cls.SOURCES}}
+
+    RETURN_TYPES = ("IMAGE",)
+    FUNCTION = "load"
+    CATEGORY = "Realita"
+
+    def load(self, **values):
+        for source in self.SOURCES:
+            name = (values.get(source) or "").strip()
+            if name and name not in ("<unset>", "example.png"):
+                logging.info(f"Realita reference picture from {source}: {name[:200]}")
+                if name.startswith(("http://", "https://")):
+                    name = _download(name)
+                return (nodes.LoadImage().load_image(name)[0],)
+        logging.warning("Realita: no reference picture arrived, using the placeholder example.png")
+        return (nodes.LoadImage().load_image("example.png")[0],)
+
+
+def _download(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "ComfyUI-RealitaStream"})
+    name = "realita_ref_" + hashlib.sha1(url.encode()).hexdigest()[:16]
+    with urllib.request.urlopen(request, timeout=60) as response:
+        data = response.read()
+    with open(os.path.join(folder_paths.get_input_directory(), name), "wb") as f:
+        f.write(data)
+    return name
 
 
 class RealitaOptionalImage:
@@ -260,6 +299,7 @@ NODE_CLASS_MAPPINGS = {
     "RealitaSettings": RealitaSettings,
     "RealitaSplitPrompt": RealitaSplitPrompt,
     "RealitaOptionalImage": RealitaOptionalImage,
+    "RealitaReferenceImage": RealitaReferenceImage,
     "RealitaModelLoader": RealitaModelLoader,
     "RealitaStreamingSampler": RealitaStreamingSampler,
 }
@@ -267,6 +307,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "RealitaSettings": "Realita Settings",
     "RealitaSplitPrompt": "Realita Split Prompt",
     "RealitaOptionalImage": "Realita Optional Reference Image",
+    "RealitaReferenceImage": "Realita Reference Image",
     "RealitaModelLoader": "Realita Model Loader",
     "RealitaStreamingSampler": "Realita Streaming Sampler",
 }
