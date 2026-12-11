@@ -1,0 +1,158 @@
+"""Writes the Graydient backup JSONs for SenseNova-Realita.
+
+    python gen_realita.py /path/to/graydient-workflow-tooling-unofficial
+
+realita        character image + scene prompt + ACTION: motion prompts -> video with speech
+realita-voice  the same, plus a reference voice clip (RefA2VA)
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "..", "..", "graydient-workflow-tooling-unofficial"))
+from graydient_builder import GraydientWorkflow  # noqa: E402
+
+HF_H3 = "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/"
+UNET = "minimax_h3_sensenova_realita_v1_pruned_int8_convrot.safetensors"
+TEXT_ENCODER = "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+VIDEO_VAE = "minimax_h3_video_vae_int8_convrot.safetensors"
+AUDIO_VAE = "minimax_h3_audio_vae_fp32.safetensors"
+PACK = "https://github.com/UnlimitedEditing/ComfyUI-RealitaStream"
+AUDIO_UTILS = "https://github.com/UnlimitedEditing/unlimitededting-comfy-audio-utils"
+
+DEFAULT_PROMPT = ("A person looks into the camera in a softly lit room and speaks in a warm, clear voice. "
+                  "ACTION: they smile and say hello. ACTION: they lean in and explain something with their hands.")
+
+
+class Graph:
+    """One description of each node, serialised to both the UI graph and the API graph."""
+
+    def __init__(self):
+        self.nodes, self.api, self.links = [], {}, []
+
+    def node(self, class_type, widgets=(), sockets=(), outputs=(), extra_widgets=()):
+        """widgets: [(name, type, value)], value may be a link (node_id, slot) for a converted widget.
+        sockets: [(name, type, (node_id, slot))]. extra_widgets: UI-only values by position {after_name: value}."""
+        nid = len(self.nodes) + 1
+        std_inputs, api_inputs, values = [], {}, []
+        extra = dict(extra_widgets)
+        for name, kind, src in sockets:
+            std_inputs.append({"name": name, "type": kind, "link": self._link(src, nid, len(std_inputs), kind)})
+            api_inputs[name] = [str(src[0]), src[1]]
+        for name, kind, value in widgets:
+            if isinstance(value, tuple):
+                std_inputs.append({"name": name, "type": kind, "widget": {"name": name},
+                                   "link": self._link(value, nid, len(std_inputs), kind)})
+                api_inputs[name] = [str(value[0]), value[1]]
+                values.append(0 if kind in ("INT", "FLOAT") else "")
+            else:
+                api_inputs[name] = value
+                values.append(value)
+            if name in extra:
+                values.append(extra[name])
+        self.nodes.append({"id": nid, "type": class_type, "pos": [340 * ((nid - 1) % 6), 320 * ((nid - 1) // 6)],
+                           "size": [300, 260], "flags": {}, "order": nid - 1, "mode": 0, "inputs": std_inputs,
+                           "outputs": [{"name": n, "type": t, "slot_index": i, "links": []} for i, (n, t) in enumerate(outputs)],
+                           "properties": {"Node name for S&R": class_type}, "widgets_values": values})
+        self.api[str(nid)] = {"class_type": class_type, "inputs": api_inputs, "_meta": {"title": class_type}}
+        return nid
+
+    def _link(self, src, dst, dst_slot, kind):
+        link_id = len(self.links) + 1
+        self.links.append([link_id, src[0], src[1], dst, dst_slot, kind])
+        self.nodes[src[0] - 1]["outputs"][src[1]]["links"].append(link_id)
+        return link_id
+
+    def standard(self):
+        return {"last_node_id": len(self.nodes), "last_link_id": len(self.links), "nodes": self.nodes,
+                "links": self.links, "groups": [], "config": {}, "extra": {}, "version": 0.4}
+
+
+def build(voice):
+    name = "realita-voice" if voice else "realita"
+    wf = GraydientWorkflow(
+        name=name,
+        description=("Talking character video with sound from one picture. Write the scene, then add ACTION: lines for what "
+                     "happens next, in order. " + ("Attach a short voice clip to set how the character sounds. " if voice else "")
+                     + "Built on SenseNova-Realita and MiniMax-H3."))
+    g = Graph()
+    unet = g.node("RealitaModelLoader", [("unet_name", "COMBO", UNET)], outputs=[("MODEL", "MODEL")])
+    clip = g.node("CLIPLoader", [("clip_name", "COMBO", TEXT_ENCODER), ("type", "COMBO", "minimax"), ("device", "COMBO", "default")],
+                  outputs=[("CLIP", "CLIP")])
+    vae = g.node("VAELoader", [("vae_name", "COMBO", VIDEO_VAE)], outputs=[("VAE", "VAE")])
+    audio_vae = g.node("VAELoader", [("vae_name", "COMBO", AUDIO_VAE)], outputs=[("VAE", "VAE")])
+    image = g.node("LoadImage", [("image", "COMBO", "example.png")], outputs=[("IMAGE", "IMAGE"), ("MASK", "MASK")],
+                   extra_widgets={"image": "image"})
+    prompt = g.node("RealitaSplitPrompt", [("prompt", "STRING", DEFAULT_PROMPT)],
+                    outputs=[("scene_prompt", "STRING"), ("motion_prompts", "STRING")])
+    settings = g.node("RealitaSettings", [("width", "INT", 640), ("height", "INT", 640), ("seconds", "FLOAT", 5.0)],
+                      outputs=[("width", "INT"), ("height", "INT"), ("length", "INT")])
+
+    sockets = [("clip", "CLIP", (clip, 0)), ("vae", "VAE", (vae, 0)), ("audio_vae", "VAE", (audio_vae, 0)),
+               ("ref_images.ref_image_0", "IMAGE", (image, 0))]
+    if voice:
+        loader = g.node("Load Audio Any", [("audio_source", "STRING", ""), ("audio_source_alt", "STRING", ""),
+                                           ("audio_source_filename", "STRING", "")], outputs=[("audio", "AUDIO")])
+        sockets.append(("ref_audios.ref_audio_0", "AUDIO", (loader, 0)))
+    cond = g.node("MiniMaxH3ReferenceToVideo",
+                  [("prompt", "STRING", (prompt, 0)), ("width", "INT", (settings, 0)), ("height", "INT", (settings, 1)),
+                   ("length", "INT", (settings, 2)), ("ref_image_size", "COMBO", "match")],
+                  sockets=sockets, outputs=[("positive", "CONDITIONING"), ("latent", "LATENT")])
+    shift = g.node("MiniMaxH3SigmaShift", [("shift_video", "FLOAT", 5.0), ("shift_audio", "FLOAT", 3.0)],
+                   sockets=[("model", "MODEL", (unet, 0))], outputs=[("MODEL", "MODEL")])
+    sigmas = g.node("BasicScheduler", [("scheduler", "COMBO", "simple"), ("steps", "INT", 4), ("denoise", "FLOAT", 1.0)],
+                    sockets=[("model", "MODEL", (shift, 0))], outputs=[("SIGMAS", "SIGMAS")])
+    sampler = g.node("RealitaStreamingSampler",
+                     [("motion_prompts", "STRING", (prompt, 1)), ("cache_device", "COMBO", "auto")],
+                     sockets=[("clip", "CLIP", (clip, 0))], outputs=[("SAMPLER", "SAMPLER")])
+    guider = g.node("BasicGuider", sockets=[("model", "MODEL", (shift, 0)), ("conditioning", "CONDITIONING", (cond, 0))],
+                    outputs=[("GUIDER", "GUIDER")])
+    noise = g.node("RandomNoise", [("noise_seed", "INT", 42)], outputs=[("NOISE", "NOISE")],
+                   extra_widgets={"noise_seed": "randomize"})
+    sample = g.node("SamplerCustomAdvanced",
+                    sockets=[("noise", "NOISE", (noise, 0)), ("guider", "GUIDER", (guider, 0)),
+                             ("sampler", "SAMPLER", (sampler, 0)), ("sigmas", "SIGMAS", (sigmas, 0)),
+                             ("latent_image", "LATENT", (cond, 1))],
+                    outputs=[("output", "LATENT"), ("denoised_output", "LATENT")])
+    frames = g.node("VAEDecode", sockets=[("samples", "LATENT", (sample, 0)), ("vae", "VAE", (vae, 0))],
+                    outputs=[("IMAGE", "IMAGE")])
+    sound = g.node("VAEDecodeAudio", sockets=[("samples", "LATENT", (sample, 0)), ("vae", "VAE", (audio_vae, 0))],
+                   outputs=[("AUDIO", "AUDIO")])
+    video = g.node("CreateVideo", [("fps", "FLOAT", 24.0), ("bit_depth", "INT", 8)],
+                   sockets=[("images", "IMAGE", (frames, 0)), ("audio", "AUDIO", (sound, 0))], outputs=[("VIDEO", "VIDEO")])
+    g.node("SaveVideo", [("filename_prefix", "STRING", name), ("format", "COMBO", "auto"), ("codec", "COMBO", "auto")],
+           sockets=[("video", "VIDEO", (video, 0))], outputs=[("video", "VIDEO")])
+
+    def field(node_id, input_name, local, index, default, help_text):
+        wf.add_field_mapping(node_id=node_id, node_input_name=input_name, local_field=local, node_input_index=index,
+                             node_name=g.api[str(node_id)]["class_type"], default_value=default, help_text=help_text)
+
+    field(prompt, "prompt", "prompt_positive", 0, DEFAULT_PROMPT, "Scene description, then ACTION: lines for what happens next.")
+    field(image, "image", "init_image_filename", 0, "example.png", "Picture of the character.")
+    field(image, "image", "image1", 0, "example.png", "Picture of the character.")
+    if voice:
+        field(loader, "audio_source", "init_audio_url", 0, "", "Voice reference clip.")
+        field(loader, "audio_source_alt", "audio1", 1, "", "Voice reference clip.")
+        field(loader, "audio_source_filename", "init_audio_filename", 2, "", "Voice reference clip.")
+    field(settings, "width", "width", 0, 640, "Width. Area is capped at 640x640.")
+    field(settings, "height", "height", 1, 640, "Height. Area is capped at 640x640.")
+    field(settings, "seconds", "length", 2, 5, "Length in seconds (up to 10).")
+    field(noise, "noise_seed", "seed", 0, 42, "Random seed.")
+
+    wf.add_concept_mapping("https://huggingface.co/Comfy-Org/SenseNova-Realita/resolve/main/diffusion_models/" + UNET,
+                           "diffusion_models/" + UNET)
+    for folder, filename in (("text_encoders", TEXT_ENCODER), ("vae", VIDEO_VAE), ("vae", AUDIO_VAE)):
+        wf.add_concept_mapping(f"{HF_H3}{folder}/{filename}", f"{folder}/{filename}")
+    wf.add_github_requirement(PACK)
+    if voice:
+        wf.add_github_requirement(AUDIO_UTILS)
+    wf.set_flag("supports_txt2vid", False)
+    wf.set_flag("supports_img2vid", True)
+    wf.set_flag("install_detected_nodes", False)
+    wf.avg_elapsed = 150
+    wf.set_workflows(g.standard(), g.api)
+    wf.save(os.path.join(HERE, f"GraydientWorkflow-{name}-v1.json"))
+
+
+for with_voice in (False, True):
+    build(with_voice)
