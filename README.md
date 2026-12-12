@@ -26,7 +26,8 @@ An `ACTION` number is the frames it plays (default 85, switches land on 17-frame
 
 ## Graydient
 
-`graydient/gen_realita.py` writes the two backup JSONs (image only, and image + voice) using
+`graydient/gen_realita.py` writes the two backup JSONs, `realita` (image only) and `audio2ref-realita` (image + voice
+clip; called `realita-voice` up to v15), using
 `graydient-workflow-tooling-unofficial`.
 
 ## Status

@@ -68,7 +68,7 @@
         "weight_field_mapping": null
       }
     ],
-    "description": "Reference-to-video only: your picture shows who the character is, and your text sets the scene and action. The picture is not used as the first frame, and there is no text-only mode. Attach or reply to a picture, or a placeholder drawing is used. You can add up to three more pictures as image2, image3 and image4 and name them that way in your text. Write the scene, then add ACTION: lines for what happens next, in order. Makes video with sound, built on SenseNova-Realita and MiniMax-H3.",
+    "description": "Reference-to-video only: your picture shows who the character is, and your text sets the scene and action. The picture is not used as the first frame, and there is no text-only mode. Attach or reply to a picture, or a placeholder drawing is used. You can add up to three more pictures as image2, image3 and image4 and name them that way in your text. Write the scene, then add ACTION: lines for what happens next, in order. Makes video with sound, built on SenseNova-Realita and MiniMax-H3. Long clips need a Max plan: 800 frames (33 s) at 640x960 took 167 s; /length above about 800 is refused.",
     "field_mapping": [
       {
         "default_value": "A person looks into the camera in a softly lit room and speaks in a warm, clear voice. ACTION: they smile and say hello. ACTION: they lean in and explain something with their hands.",
@@ -171,7 +171,7 @@
       },
       {
         "default_value": 124,
-        "help_text": "Frames at 24 fps, rounded up to the 17k+5 grid: 124 (5.2 s), 243 (10 s), 481 (20 s).",
+        "help_text": "Frames at 24 fps, rounded up to the 17k+5 grid: 124 (5 s), 243 (10 s), 481 (20 s), 804 (33.5 s). /length above about 800 is refused by the platform. Cost grows with frames x size: 800 frames at 640x960 took 167 s (Max plan); 800 at 768x1152 timed out even on Max. Split ACTION lines to fill the length.",
         "local_field": "length",
         "maximum_value": null,
         "minimum_value": 22,

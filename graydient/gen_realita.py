@@ -2,8 +2,8 @@
 
     python gen_realita.py /path/to/graydient-workflow-tooling-unofficial
 
-realita        character image + scene prompt + ACTION: motion prompts -> video with speech
-realita-voice  the same, plus a reference voice clip (RefA2VA)
+realita            character image + scene prompt + ACTION: motion prompts -> video with speech
+audio2ref-realita  the same, plus a reference voice clip (RefA2VA); was realita-voice until v15
 """
 import os
 import sys
@@ -74,15 +74,16 @@ class Graph:
 
 
 def build(voice):
-    name = "realita-voice" if voice else "realita"
+    name = "audio2ref-realita" if voice else "realita"
     wf = GraydientWorkflow(
         name=name,
         description=("Reference-to-video only: your picture shows who the character is, and your text sets the scene and action. "
                      "The picture is not used as the first frame, and there is no text-only mode. Attach or reply to a picture, "
                      "or a placeholder drawing is used. You can add up to three more pictures as image2, image3 and image4 "
                      "and name them that way in your text. Write the scene, then add ACTION: lines for what happens next, in order. "
-                     + ("Also attach a short voice clip to set how the character sounds. " if voice else "")
-                     + "Makes video with sound, built on SenseNova-Realita and MiniMax-H3."))
+                     + ("Also attach a short voice clip to set how the character sounds (over the API: /audio1:URL). " if voice else "")
+                     + "Makes video with sound, built on SenseNova-Realita and MiniMax-H3. "
+                     "Long clips need a Max plan: 800 frames (33 s) at 640x960 took 167 s; /length above about 800 is refused."))
     g = Graph()
     unet = g.node("RealitaModelLoader", [("unet_name", "COMBO", UNET)], outputs=[("MODEL", "MODEL")])
     clip = g.node("CLIPLoader", [("clip_name", "COMBO", TEXT_ENCODER), ("type", "COMBO", "minimax"), ("device", "COMBO", "default")],
@@ -144,12 +145,19 @@ def build(voice):
     for n, node in enumerate(extras, 2):
         field(node, "image", f"image{n}", 0, "", f"Optional reference picture {n}. Call it image{n} in your text.")
     if voice:
-        field(loader, "audio_source", "init_audio_url", 0, "", "Voice reference clip.")
-        field(loader, "audio_source_alt", "audio1", 1, "", "Voice reference clip.")
-        field(loader, "audio_source_filename", "init_audio_filename", 2, "", "Voice reference clip.")
+        field(loader, "audio_source", "init_audio_url", 0, "", "Voice reference clip. Not delivered over the API: use /audio1:URL.")
+        field(loader, "audio_source_alt", "audio1", 1, "", "Voice reference clip (a few seconds of speech). Over the API send /audio1:URL.")
+        field(loader, "audio_source_filename", "init_audio_filename", 2, "", "Voice reference clip, as a file name from an attached or replied-to audio.")
     field(settings, "width", "width", 0, 640, "Width, rounded to a multiple of 32.")
     field(settings, "height", "height", 1, 640, "Height, rounded to a multiple of 32.")
-    field(settings, "frames", "length", 2, 124, "Frames at 24 fps, rounded up to the 17k+5 grid: 124 (5.2 s), 243 (10 s), 481 (20 s).", 22)
+    # Measured 2026-12-12 on a 5090 (audio2ref-realita v17): 640x960 = ~2.5 s per 17-frame chunk + ~35 s decode,
+    # 800 frames -> Prompt executed 167 s, delivered on Max. 768x1152 x 800 frames (3.7 s/chunk) timed out at
+    # 372 s elapsed: a cold runner spends ~130-200 s on the cu130 wheels before ComfyUI starts. /length:999 and
+    # /length:1000 are refused at submit ("unknown `/length:N`"), /length:800 is accepted.
+    field(settings, "frames", "length", 2, 124,
+          "Frames at 24 fps, rounded up to the 17k+5 grid: 124 (5 s), 243 (10 s), 481 (20 s), 804 (33.5 s). "
+          "/length above about 800 is refused by the platform. Cost grows with frames x size: 800 frames at 640x960 "
+          "took 167 s (Max plan); 800 at 768x1152 timed out even on Max. Split ACTION lines to fill the length.", 22)
     field(noise, "noise_seed", "seed", 0, 42, "Random seed.")
 
     wf.add_concept_mapping("https://huggingface.co/Comfy-Org/SenseNova-Realita/resolve/main/diffusion_models/" + UNET,
