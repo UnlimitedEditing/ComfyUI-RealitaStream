@@ -25,8 +25,20 @@ AUDIO_UTILS = "https://github.com/UnlimitedEditing/unlimitededting-comfy-audio-u
 CU130 = [f"https://download.pytorch.org/whl/cu130/{pkg}%2Bcu130-cp312-cp312-manylinux_2_28_x86_64.whl"
          for pkg in ("torch-2.11.0", "torchvision-0.26.0", "torchaudio-2.11.0")]
 
-DEFAULT_PROMPT = ("A person looks into the camera in a softly lit room and speaks in a warm, clear voice. "
-                  "ACTION: they smile and say hello. ACTION: they lean in and explain something with their hands.")
+DEFAULT_PROMPT = ('A person looks into the camera in a softly lit room and speaks in a warm, clear voice. '
+                  'ACTION 68: they smile and say "Hello there, it is good to see you." '
+                  'ACTION 56: they lean in and say "I have something to show you."')
+
+# the verified recipe (2026-12-13): every ACTION has a quoted line, so no beat is left for the model to fill
+EXAMPLE_PROMPT = ('A woman in a teal field shirt stands in a desert canyon camp at sunset and speaks in a calm, warm voice. '
+                  'ACTION: she looks at the camera and says "We finally made it to the camp." '
+                  'ACTION: she crouches down and says "The river is two miles north of here." '
+                  'ACTION: she stands up, smiles and says "We should leave at first light."')
+
+PROMPT_HELP = ('Scene first (who, where, how they sound), then one ACTION: per beat, and give EVERY beat a spoken line in '
+               'double quotes, or the model may invent gibberish. About 6 to 9 words per beat (3.5 s). The quotes are '
+               'turned into dialogue tags for you; do not type angle brackets. Do not write "stay quiet" instructions, '
+               'they can be read aloud. Set length to about 85 per beat. Example, with /length:243: ' + EXAMPLE_PROMPT)
 
 
 class Graph:
@@ -75,14 +87,23 @@ class Graph:
 
 def build(voice):
     name = "audio2ref-realita" if voice else "realita"
+    description_file = os.path.join(HERE, f"{name}-description.txt")
     wf = GraydientWorkflow(
         name=name,
-        description=("Reference-to-video only: your picture shows who the character is, and your text sets the scene and action. "
+        # the human + agent description lives next to this script when it exists (audio2ref-realita)
+        description=open(description_file, encoding="utf-8").read().strip() if os.path.isfile(description_file) else
+                    ("Reference-to-video only: your picture shows who the character is, and your text sets the scene and action. "
                      "The picture is not used as the first frame, and there is no text-only mode. Attach or reply to a picture, "
                      "or a placeholder drawing is used. You can add up to three more pictures as image2, image3 and image4 "
-                     "and name them that way in your text. Write the scene, then add ACTION: lines for what happens next, in order. "
-                     + ("Also attach a short voice clip to set how the character sounds (over the API: /audio1:URL). " if voice else "")
-                     + "Makes video with sound, built on SenseNova-Realita and MiniMax-H3. "
+                     "and name them that way in your text.\n\n"
+                     "HOW TO WRITE THE PROMPT\nOne sentence for who, where and how they sound, then ACTION: lines in order. "
+                     "Give every ACTION a spoken line in double quotes. A beat with no line tends to get invented gibberish. "
+                     "Use about 6 to 9 words per beat. The workflow turns your quotes into dialogue tags (as English), so do "
+                     "not type angle brackets, and keep quotes for spoken words only. Avoid 'stays quiet' instructions, "
+                     "they can be read aloud.\n\n"
+                     "EXAMPLE, with /length:243 (10 s)\n" + EXAMPLE_PROMPT + "\n\n"
+                     "Each beat lasts about 3.5 s, so set /length to about 85 per beat; the last beat holds to the end. "
+                     "Makes video with sound, built on SenseNova-Realita and MiniMax-H3. "
                      "Long clips need a Max plan: 800 frames (33 s) at 640x960 took 167 s; /length above about 800 is refused."))
     g = Graph()
     unet = g.node("RealitaModelLoader", [("unet_name", "COMBO", UNET)], outputs=[("MODEL", "MODEL")])
@@ -93,7 +114,7 @@ def build(voice):
     sources = ("image1", "init_image_filename", "init_image_url")
     image = g.node("RealitaReferenceImage", [(n, "STRING", "") for n in sources], outputs=[("IMAGE", "IMAGE")])
     extras = [g.node("RealitaOptionalImage", [("image", "STRING", "")], outputs=[("IMAGE", "IMAGE")]) for _ in range(3)]
-    prompt = g.node("RealitaSplitPrompt", [("prompt", "STRING", DEFAULT_PROMPT)],
+    prompt = g.node("RealitaSplitPromptTagged", [("prompt", "STRING", DEFAULT_PROMPT), ("tag_dialogue", "INT", 1), ("quiet", "INT", 0)],
                     outputs=[("scene_prompt", "STRING"), ("motion_prompts", "STRING")])
     settings = g.node("RealitaSettings", [("width", "INT", 640), ("height", "INT", 640), ("frames", "INT", 124)],
                       outputs=[("width", "INT"), ("height", "INT"), ("length", "INT")])
@@ -139,7 +160,7 @@ def build(voice):
                              node_name=g.api[str(node_id)]["class_type"], default_value=default, help_text=help_text,
                              minimum_value=minimum, maximum_value=maximum)
 
-    field(prompt, "prompt", "prompt_positive", 0, DEFAULT_PROMPT, "Scene description, then ACTION: lines for what happens next.")
+    field(prompt, "prompt", "prompt_positive", 0, DEFAULT_PROMPT, PROMPT_HELP)
     for index, source in enumerate(sources):
         field(image, source, source, index, "", "Reference picture of the character (not the first frame).")
     for n, node in enumerate(extras, 2):

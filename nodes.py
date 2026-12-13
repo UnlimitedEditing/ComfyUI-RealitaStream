@@ -160,6 +160,8 @@ _QUOTED = re.compile(r'["\u201c]([^"\u201c\u201d]+)["\u201d]')
 
 def tag_speech(text):
     """Quoted words -> <d>[English] words</d>, the dialogue form of Realita's own examples."""
+    if "<d>" in text:  # already tagged by hand
+        return text
     return _QUOTED.sub(lambda m: f"<d>[English] {m.group(1).strip()}</d>", text)
 
 
@@ -172,7 +174,7 @@ class RealitaSplitPromptTagged(RealitaSplitPrompt):
         return {"required": {
             "prompt": ("STRING", {"multiline": True, "default": ""}),
             "tag_dialogue": ("INT", {"default": 1, "min": 0, "max": 1}),
-            "quiet": ("INT", {"default": 1, "min": 0, "max": 1}),
+            "quiet": ("INT", {"default": 0, "min": 0, "max": 1}),
         }}
 
     FUNCTION = "split_tagged"

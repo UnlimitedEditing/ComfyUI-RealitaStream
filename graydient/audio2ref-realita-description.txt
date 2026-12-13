@@ -1,0 +1,30 @@
+audio2ref-realita: one picture of a character plus a few seconds of a voice becomes a talking video with sound. Write the scene once, then list what happens as ACTION lines; the clip plays them in order and keeps the character's look and voice the whole way. Clips run up to about 33 seconds.
+
+HOW TO USE
+1. Attach or reply to a picture of your character. It shows who they are; it is not the first frame.
+2. Attach a short voice clip: a few seconds of clear speech.
+3. Write one sentence for who and where, then ACTION lines, and give EVERY ACTION a spoken line in double quotes. For example, with /length:243 (10 s):
+A woman in a teal field shirt stands in a desert canyon camp at sunset and speaks in a calm, warm voice. ACTION: she looks at the camera and says "We finally made it to the camp." ACTION: she crouches down and says "The river is two miles north of here." ACTION: she stands up, smiles and says "We should leave at first light."
+Tips: use about 6 to 9 words per beat. A beat with no line tends to get invented gibberish. The workflow turns your quotes into dialogue tags (as English), so do not type angle brackets, and keep quotes for spoken words only. Avoid "stays quiet" instructions, they can be read aloud.
+4. Set /length so every ACTION gets its turn: each lasts about 3.5 s (85 frames) unless you write a number, like ACTION 120:. Length is in frames at 24 fps: 124 = 5 s (default), 243 = 10 s, 481 = 20 s, 800 = 33 s.
+5. Optional: /size (default 640x640), /seed, and up to three more pictures as image2 to image4 (call them image2 and so on in your text).
+
+GOOD TO KNOW
+- A 5 to 8 s clip at the default size takes about 40 s of render time. Long clips need a Max plan: 33 s at 640x960 took about 3 minutes.
+- The picture's background tends to stay, so pick a picture whose setting suits your scene.
+- In long clips, later actions can wander (stray objects or animals appear). Keep each action simple and concrete.
+- Built on SenseNova-Realita and MiniMax H3.
+
+NOTES FOR AGENTS
+- Works from the API: prompt, /image1:URL1 (the character, with --placeholder URL1=<https url>; a Graydient render URL works), /audio1:URL2 (the voice clip; an init_audio body field is NOT delivered over the API, only audio1 is), /image2 to /image4, /size:WxH (not /width or /height), /length:N, /seed:N. No negative prompt, no first frame, no text-only mode; steps are fixed at 4.
+- /length: the platform refuses values above about 800 at submit with 'unknown `/length:N`' (999 and 1000 refused, 800 accepted; nothing is charged). The node rounds up to 17k+5 frames (800 becomes 804).
+- Prompt format: everything before the first ACTION is the scene (who, where, look, how they sound) and applies to the whole clip. Each 'ACTION:' or 'ACTION N:' starts the next beat; N is how many frames it plays, rounded to 17-frame chunks (default 85). Make the ACTION frames add up to about /length: beats past the end never play, and the last beat holds to the end. Each beat starts from where the previous one ended, so describe a continuous action. ACTION works inline (newlines are collapsed).
+- Speech: every ACTION needs a line in straight double quotes, e.g. she says "Get some sleep." The workflow wraps each quote as an H3 dialogue tag marked English, so do not send angle brackets yourself. Do not quote anything that should not be spoken. Never write instructions like "stays quiet" or "keeps their mouth closed": in testing the model read them aloud. Refer to extra pictures as image2 or picture 2; the workflow turns them into <Picture N> itself.
+- Tested 2026-12-13 (one seed, checked by speech-to-text): with a line in every beat no speech was invented; beats without a line produced gibberish.
+- Voice clip: tested with 4.6 s and 6.7 s clips of speech. It sets how the voice sounds; the words come from the prompt. Nobody has yet judged by ear how close the voice is.
+- Runtime on an RTX 5090, per 17-frame chunk: about 1.5 s at 640x640 (estimated from two short runs), 2.5 s at 640x960, 3.7 s at 768x1152, 4.4 s at 1024x1024 (about 6 s on a 4090), plus about 20 s of loading and the final decode (about 35 s for 800 frames at 640x960). Measured: 800 frames at 640x960 = Prompt executed 167 s, delivered on Max. 800 frames at 768x1152 sampled fine but timed out in the decode, even on Max. For long clips, drop the size before the length.
+- Setup and retries: a fresh machine spends 2 to 3 minutes installing CUDA 13 PyTorch before ComfyUI starts, and the first run of a new version also downloads the weights, so the first result can take several minutes. A Max job was cut off at about 370 s total elapsed, setup included. If a long job ends with no file, retry smaller. With no picture the workflow quietly uses a placeholder drawing.
+- Read more: model card https://huggingface.co/sensenova/SenseNova-Realita-V1.0 ; node pack and generator https://github.com/UnlimitedEditing/ComfyUI-RealitaStream ; weights https://huggingface.co/Comfy-Org/SenseNova-Realita
+
+LICENCE
+The weights are based on MiniMax H3 and fall under the MiniMax H3 Community License: show "MiniMax H3" in any commercial product, no use of the model or its outputs in the EU, UK, South Korea or USA without a separate licence from MiniMax, and companies over US$20M yearly revenue need written permission. Only use a face or voice you have the right to use. Not legal advice.
