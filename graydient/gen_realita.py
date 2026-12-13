@@ -36,7 +36,7 @@ EXAMPLE_PROMPT = ('A woman in a teal field shirt stands in a desert canyon camp 
                   'ACTION: she stands up, smiles and says "We should leave at first light."')
 
 PROMPT_HELP = ('Scene first (who, where, how they sound), then one ACTION: per beat, and give EVERY beat a spoken line in '
-               'double quotes, or the model may invent gibberish. About 6 to 9 words per beat (3.5 s). The quotes are '
+               'double quotes if it should be spoken; a beat without one gets quiet ambience and no speech. About 6 to 9 words per beat (3.5 s). The quotes are '
                'turned into dialogue tags for you; do not type angle brackets. Do not write "stay quiet" instructions, '
                'they can be read aloud. Set length to about 85 per beat. Example, with /length:243: ' + EXAMPLE_PROMPT)
 
@@ -97,7 +97,8 @@ def build(voice):
                      "or a placeholder drawing is used. You can add up to three more pictures as image2, image3 and image4 "
                      "and name them that way in your text.\n\n"
                      "HOW TO WRITE THE PROMPT\nOne sentence for who, where and how they sound, then ACTION: lines in order. "
-                     "Give every ACTION a spoken line in double quotes. A beat with no line tends to get invented gibberish. "
+                     "Put each spoken line in double quotes. An ACTION with no quoted line is given quiet ambience and no speech "
+                     "(no other sound effects there either); /slot1:0 lets H3 make that sound itself, which may include gibberish. "
                      "Use about 6 to 9 words per beat. The workflow turns your quotes into dialogue tags (as English), so do "
                      "not type angle brackets, and keep quotes for spoken words only. Avoid 'stays quiet' instructions, "
                      "they can be read aloud.\n\n"
@@ -141,10 +142,14 @@ def build(voice):
                     outputs=[("GUIDER", "GUIDER")])
     noise = g.node("RandomNoise", [("noise_seed", "INT", 42)], outputs=[("NOISE", "NOISE")],
                    extra_widgets={"noise_seed": "randomize"})
+    # beats with no quoted line get quiet ambience locked into the audio latent, so H3 cannot invent speech there
+    lock = g.node("RealitaLockSilentAudio", [("prompt", "STRING", (prompt, 1)), ("enable", "INT", 1)],
+                  sockets=[("latent", "LATENT", (cond, 1)), ("audio_vae", "VAE", (audio_vae, 0))],
+                  outputs=[("LATENT", "LATENT")])
     sample = g.node("SamplerCustomAdvanced",
                     sockets=[("noise", "NOISE", (noise, 0)), ("guider", "GUIDER", (guider, 0)),
                              ("sampler", "SAMPLER", (sampler, 0)), ("sigmas", "SIGMAS", (sigmas, 0)),
-                             ("latent_image", "LATENT", (cond, 1))],
+                             ("latent_image", "LATENT", (lock, 0))],
                     outputs=[("output", "LATENT"), ("denoised_output", "LATENT")])
     frames = g.node("VAEDecode", sockets=[("samples", "LATENT", (sample, 0)), ("vae", "VAE", (vae, 0))],
                     outputs=[("IMAGE", "IMAGE")])
@@ -179,6 +184,9 @@ def build(voice):
           "Frames at 24 fps, rounded up to the 17k+5 grid: 124 (5 s), 243 (10 s), 481 (20 s), 804 (33.5 s). "
           "/length above about 800 is refused by the platform. Cost grows with frames x size: 800 frames at 640x960 "
           "took 167 s (Max plan); 800 at 768x1152 timed out even on Max. Split ACTION lines to fill the length.", 22)
+    field(lock, "enable", "slot1", 1, 1,
+          "1 (default): an ACTION with no quoted line is given quiet ambience instead of generated sound, so no gibberish. "
+          "0: H3 makes the sound there itself (footsteps and other effects, but it may invent speech).", 0, 1)
     field(noise, "noise_seed", "seed", 0, 42, "Random seed.")
 
     wf.add_concept_mapping("https://huggingface.co/Comfy-Org/SenseNova-Realita/resolve/main/diffusion_models/" + UNET,
