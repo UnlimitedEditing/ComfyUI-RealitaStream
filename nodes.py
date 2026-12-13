@@ -18,6 +18,7 @@ import comfy.ldm.qwen_image21.model
 import comfy.model_base
 import comfy.model_management
 import comfy.model_state
+import comfy.nested_tensor
 import comfy.samplers
 import comfy.sd
 import comfy.utils
@@ -200,6 +201,80 @@ class RealitaSplitPromptTagged(RealitaSplitPrompt):
         return (scene, motion)
 
 
+def silent_chunks(prompt, chunk_count):
+    """Indices of streaming chunks that belong to a beat with no quoted line. Beats map to chunks the way the
+    sampler maps them; the last one holds to the end."""
+    scene, actions = split_prompt(prompt)
+    if not actions:
+        return []  # a scene-only prompt is left to H3
+    starts, start = [], 0
+    for _, frames in actions:
+        starts.append(start)
+        start += max(1, round(frames / CHUNK_FRAMES))
+    silent = []
+    for i, (body, _) in enumerate(actions):
+        end = starts[i + 1] if i + 1 < len(actions) else chunk_count
+        if not _QUOTED.search(body) and "<d>" not in body:
+            silent.extend(range(starts[i], min(end, chunk_count)))
+    return silent
+
+
+def room_tone(samples, rate):
+    """Quiet low-passed stereo noise: a stand-in ambience that contains no voice."""
+    import torchaudio
+    noise = torch.randn((1, 2, samples), generator=torch.Generator().manual_seed(0))
+    noise = torchaudio.functional.lowpass_biquad(noise, rate, 500.0)
+    return noise * (0.015 / noise.pow(2).mean().sqrt())
+
+
+class RealitaLockSilentAudio:
+    """Fills the audio of unscripted beats with ambience and masks it from denoising, so H3 generates only the
+    picture there and cannot invent speech."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "latent": ("LATENT",),
+            "audio_vae": ("VAE",),
+            "prompt": ("STRING", {"multiline": True, "default": ""}),
+            "enable": ("INT", {"default": 1, "min": 0, "max": 1}),
+        }}
+
+    RETURN_TYPES = ("LATENT",)
+    FUNCTION = "lock"
+    CATEGORY = "Realita"
+
+    def lock(self, latent, audio_vae, prompt, enable):
+        if not enable:
+            return (latent,)
+        video, audio = latent["samples"].unbind()
+        audio_t = audio.shape[-1]
+        chunks = h3.stream_chunks(video.shape[2], audio_t)
+        silent = silent_chunks(prompt, len(chunks))
+        if not silent:
+            logging.info("Realita audio lock: every beat has a line, nothing locked")
+            return (latent,)
+        rate = getattr(audio_vae, "audio_sample_rate", 32000)
+        tone = room_tone(audio_t * rate // 40, rate)
+        encoded = audio_vae.encode(tone.movedim(1, -1))
+        if encoded.shape[1:3] != audio.shape[1:3]:
+            raise ValueError(f"audio VAE gave {tuple(encoded.shape)}, the latent is {tuple(audio.shape)}")
+        audio = audio.clone()
+        mask = torch.ones((1, 1, audio.shape[2], audio_t))
+        for c in silent:
+            _, _, a0, a1 = chunks[c]
+            a1 = min(a1, encoded.shape[-1])
+            audio[..., a0:a1] = encoded[..., a0:a1].to(audio)
+            mask[..., a0:a1] = 0.0
+        logging.info("Realita audio lock: chunks %s of %d (%.1f s of %.1f s)", silent, len(chunks),
+                     float((mask[0, 0, 0] == 0).sum()) / 40, audio_t / 40)
+        out = latent.copy()
+        out["samples"] = comfy.nested_tensor.NestedTensor([video, audio])
+        out["noise_mask"] = comfy.nested_tensor.NestedTensor(
+            [torch.ones((1, 1) + tuple(video.shape[2:])), mask])
+        return (out,)
+
+
 @contextlib.contextmanager
 def vendored_h3():
     """Make core build H3 models from the vendored class for the duration of one load. Patches
@@ -345,6 +420,7 @@ NODE_CLASS_MAPPINGS = {
     "RealitaSplitPrompt": RealitaSplitPrompt,
     "RealitaSplitPromptTagged": RealitaSplitPromptTagged,
     "RealitaOptionalImage": RealitaOptionalImage,
+    "RealitaLockSilentAudio": RealitaLockSilentAudio,
     "RealitaReferenceImage": RealitaReferenceImage,
     "RealitaModelLoader": RealitaModelLoader,
     "RealitaStreamingSampler": RealitaStreamingSampler,
@@ -354,6 +430,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "RealitaSplitPrompt": "Realita Split Prompt",
     "RealitaSplitPromptTagged": "Realita Split Prompt (tagged speech)",
     "RealitaOptionalImage": "Realita Optional Reference Image",
+    "RealitaLockSilentAudio": "Realita Lock Silent Audio",
     "RealitaReferenceImage": "Realita Reference Image",
     "RealitaModelLoader": "Realita Model Loader",
     "RealitaStreamingSampler": "Realita Streaming Sampler",
