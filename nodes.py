@@ -155,6 +155,49 @@ class RealitaSplitPrompt:
         return (scene, motion)
 
 
+_QUOTED = re.compile(r'["\u201c]([^"\u201c\u201d]+)["\u201d]')
+
+
+def tag_speech(text):
+    """Quoted words -> <d>[English] words</d>, the dialogue form of Realita's own examples."""
+    return _QUOTED.sub(lambda m: f"<d>[English] {m.group(1).strip()}</d>", text)
+
+
+class RealitaSplitPromptTagged(RealitaSplitPrompt):
+    """RealitaSplitPrompt with two switches: tag quoted speech, and tell each action when to stop talking.
+    Both happen in-graph because platforms strip < > from prompts."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "prompt": ("STRING", {"multiline": True, "default": ""}),
+            "tag_dialogue": ("INT", {"default": 1, "min": 0, "max": 1}),
+            "quiet": ("INT", {"default": 1, "min": 0, "max": 1}),
+        }}
+
+    FUNCTION = "split_tagged"
+
+    def split_tagged(self, prompt, tag_dialogue, quiet):
+        scene, actions = split_prompt(prompt)
+        out = []
+        for body, frames in actions:
+            spoken = bool(_QUOTED.search(body))
+            if tag_dialogue:
+                body = tag_speech(body)
+            if quiet:
+                body = body.rstrip(" .") + ("." if not body.rstrip().endswith("</d>") else "")
+                body += (" After the line they stop talking and keep their mouth closed." if spoken
+                         else " They do not speak; their mouth stays closed.")
+            out.append((body, frames))
+        if tag_dialogue:
+            scene = tag_speech(scene)
+        scene = self.split(scene)[0]
+        motion = " ".join(f"ACTION {frames}: {body}" for body, frames in out)
+        logging.info("Realita scene prompt: %s", scene)
+        logging.info("Realita motion prompts: %s", motion)
+        return (scene, motion)
+
+
 @contextlib.contextmanager
 def vendored_h3():
     """Make core build H3 models from the vendored class for the duration of one load. Patches
@@ -298,6 +341,7 @@ class RealitaStreamingSampler:
 NODE_CLASS_MAPPINGS = {
     "RealitaSettings": RealitaSettings,
     "RealitaSplitPrompt": RealitaSplitPrompt,
+    "RealitaSplitPromptTagged": RealitaSplitPromptTagged,
     "RealitaOptionalImage": RealitaOptionalImage,
     "RealitaReferenceImage": RealitaReferenceImage,
     "RealitaModelLoader": RealitaModelLoader,
@@ -306,6 +350,7 @@ NODE_CLASS_MAPPINGS = {
 NODE_DISPLAY_NAME_MAPPINGS = {
     "RealitaSettings": "Realita Settings",
     "RealitaSplitPrompt": "Realita Split Prompt",
+    "RealitaSplitPromptTagged": "Realita Split Prompt (tagged speech)",
     "RealitaOptionalImage": "Realita Optional Reference Image",
     "RealitaReferenceImage": "Realita Reference Image",
     "RealitaModelLoader": "Realita Model Loader",
